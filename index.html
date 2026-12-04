@@ -37,12 +37,18 @@
   }
   #mute.on { color: #ffe9c2; border-color: rgba(255, 205, 140, .50); box-shadow: 0 0 18px rgba(255, 190, 110, .26); }
   #mute:active { transform: scale(.94); }
+  #mute.attract { animation: bellPulse 2.4s ease-in-out infinite; }
+  @keyframes bellPulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(255, 200, 130, .0); }
+    45% { box-shadow: 0 0 0 9px rgba(255, 200, 130, .10), 0 0 22px rgba(255, 190, 110, .34); }
+    70% { box-shadow: 0 0 0 14px rgba(255, 200, 130, .02); }
+  }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div class="tag">Christmas Tree · v17.6</div>
-<button id="mute" aria-label="音乐开关">♪</button>
+<button id="mute" class="attract" aria-label="音乐开关">♪</button>
 <div class="hint" id="hint">拖拽旋转 · 滚轮缩放 · 双击复位 · 点击开启音乐</div>
 <div class="greet" id="greet">MERRY CHRISTMAS</div>
 
@@ -752,6 +758,7 @@
     clearInterval(schedTimer);
     schedTimer = setInterval(schedule, 55);
     schedule();
+    MBTN.classList.remove("attract");
     MBTN.classList.add("on");
     document.getElementById("hint").classList.add("off");
   }
