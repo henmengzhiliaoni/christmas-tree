@@ -27,12 +27,23 @@
     letter-spacing: .40em; text-indent: .40em; transition: color 3s ease 1.6s, letter-spacing 3s ease 1.6s;
   }
   .greet.on { color: rgba(255, 232, 200, .55); letter-spacing: .48em; text-indent: .48em; }
+  #mute {
+    position: fixed; right: 18px; top: 16px; width: 38px; height: 38px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center;
+    border: 1px solid rgba(150, 190, 255, .20); background: rgba(10, 18, 30, .42);
+    color: rgba(215, 232, 255, .50); font-size: 15px; line-height: 1; cursor: pointer;
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+    transition: color .35s ease, border-color .35s ease, box-shadow .35s ease, transform .15s ease;
+  }
+  #mute.on { color: #ffe9c2; border-color: rgba(255, 205, 140, .50); box-shadow: 0 0 18px rgba(255, 190, 110, .26); }
+  #mute:active { transform: scale(.94); }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div class="tag">Christmas Tree · v17.6</div>
-<div class="hint" id="hint">拖拽旋转 · 滚轮缩放 · 双击复位</div>
+<button id="mute" aria-label="音乐开关">♪</button>
+<div class="hint" id="hint">拖拽旋转 · 滚轮缩放 · 双击复位 · 点击开启音乐</div>
 <div class="greet" id="greet">MERRY CHRISTMAS</div>
 
 <script>
@@ -312,6 +323,7 @@
     var dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     time += dt;
+    beatPulse *= Math.exp(-dt * 3.0);
 
     rot += dt * 0.20;
     rotC = Math.cos(rot);
@@ -410,7 +422,7 @@
       var bl = bulbs[b];
       project(bl.x, bl.y, bl.z);
       var dep = ((bl.x * rotS + bl.z * rotC) + R0) / (R0 * 2);   // 0 远 → 1 近
-      var al = (0.42 + 0.58 * dep) * (0.66 + 0.34 * Math.sin(time * bl.tw + bl.ph));
+      var al = (0.42 + 0.58 * dep) * (0.66 + 0.34 * Math.sin(time * bl.tw + bl.ph)) * (1 + beatPulse * 0.30);
       if (al < 0.02) continue;
       var size = bl.s * VS * pp * zoom * 8.4;
       if (size < 1.2) size = 1.2;
@@ -518,7 +530,7 @@
   function drawTopStar(t) {
     project(0, TOP + 3.4, 0);
     var sx = px, sy = py, sp = pp;
-    var pulse = 0.90 + 0.10 * Math.sin(t * 1.9);
+    var pulse = 0.90 + 0.10 * Math.sin(t * 1.9) + beatPulse * 0.20;
 
     // 大光晕
     var gs = 46 * VS * sp * zoom * pulse;
@@ -564,10 +576,237 @@
     ctx.globalAlpha = 1;
   }
 
+  /* ======================= 圣诞音乐（Web Audio 全合成，无外部文件） ======================= */
+  var AC = null, master = null, vBus = null, analyser = null;
+  var audioOn = false, schedTimer = 0, evIdx = 0, loopStart = 0, beatPulse = 0;
+  var BPM = 128, BEAT = 60 / 128, LOOP_BEATS = 64;
+
+  var NOTE = (function () {
+    var names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"], m = {};
+    for (var o = 2; o <= 7; o++) {
+      for (var i = 0; i < 12; i++) {
+        m[names[i] + o] = 440 * Math.pow(2, (((o + 1) * 12 + i) - 69) / 12);
+      }
+    }
+    return m;
+  })();
+
+  // 旋律：4/4，16 小节=64 拍
+  var MELODY = [
+    ["G5", 1], ["E5", 1], ["G5", 1], ["A5", .5], ["G5", .5],
+    ["F5", 1], ["E5", 1], ["D5", 2],
+    ["E5", 1], ["G5", 1], ["C6", 1], ["B5", 1],
+    ["A5", 2], ["G5", 1], [null, 1],
+    ["G5", .5], ["A5", .5], ["G5", 1], ["F5", 1], ["E5", 1],
+    ["D5", 1], ["E5", 1], ["F5", 1], ["A5", 1],
+    ["G5", 1.5], ["E5", .5], ["C5", 1], ["D5", 1],
+    ["E5", 2], [null, 2],
+    ["C6", 1], ["B5", 1], ["A5", 1], ["G5", 1],
+    ["F5", 1], ["A5", 1], ["C6", 2],
+    ["D6", 1], ["C6", 1], ["B5", 1], ["A5", 1],
+    ["G5", 2], ["E5", 1], [null, 1],
+    ["A5", .5], ["B5", .5], ["A5", 1], ["G5", 1], ["F5", 1],
+    ["E5", 1], ["G5", 1], ["A5", 1], ["C6", 1],
+    ["B5", 1.5], ["G5", .5], ["D5", 1], ["E5", 1],
+    ["G5", 2], [null, 2]
+  ];
+  var CHORD_SEQ = ["C", "G", "C", "Am", "F", "C", "G", "C",
+                   "C", "F", "C", "Em", "F", "C", "G", "C"];
+  var VOICING = {
+    C: ["C3", "E3", "G3"], G: ["G2", "B2", "D3"], Am: ["A2", "C3", "E3"],
+    F: ["F2", "A2", "C3"], Em: ["E2", "G2", "B2"]
+  };
+
+  var PLAY = [];
+  function buildScore() {
+    var b = 0;
+    MELODY.forEach(function (n) {
+      if (n[0]) PLAY.push({ b: b, kind: "bell", f: NOTE[n[0]], d: n[1] * BEAT * 2.0, g: 0.20 });
+      b += n[1];
+    });
+    for (var bar = 0; bar < 16; bar++) {
+      var v = VOICING[CHORD_SEQ[bar]];
+      for (var k = 0; k < v.length; k++) {
+        PLAY.push({ b: bar * 4, kind: "pad", f: NOTE[v[k]], d: 4 * BEAT, g: 0.045 });
+      }
+      PLAY.push({ b: bar * 4, kind: "bass", f: NOTE[v[0]] * 0.5, d: 2 * BEAT, g: 0.10 });
+      PLAY.push({ b: bar * 4 + 2, kind: "bass", f: NOTE[v[0]] * 0.5, d: 2 * BEAT, g: 0.075 });
+      for (var q = 0; q < 4; q++) {
+        PLAY.push({ b: bar * 4 + q, kind: "sleigh", g: q === 0 ? 0.070 : 0.040 });
+      }
+      PLAY.push({ b: bar * 4 + 3.5, kind: "sleigh", g: 0.050 });
+      PLAY.push({ b: bar * 4 + 3.75, kind: "sleigh", g: 0.062 });
+    }
+    PLAY.sort(function (a, c) { return a.b - c.b; });
+  }
+
+  function makeIR(sec) {
+    var len = Math.max(1, Math.floor(AC.sampleRate * sec));
+    var buf = AC.createBuffer(1, len, AC.sampleRate);
+    var d = buf.getChannelData(0);
+    for (var i = 0; i < len; i++) {
+      d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.6) * 0.45;
+    }
+    return buf;
+  }
+
+  var noiseBuf = null;
+  function ensureAudio() {
+    if (AC) return;
+    AC = new (window.AudioContext || window.webkitAudioContext)();
+    master = AC.createGain();
+    master.gain.value = 0.0001;
+    master.connect(AC.destination);
+    analyser = AC.createAnalyser();
+    analyser.fftSize = 512;
+    master.connect(analyser);
+
+    vBus = AC.createGain();
+    vBus.gain.value = 1;
+    var conv = AC.createConvolver();
+    conv.buffer = makeIR(1.5);
+    var wet = AC.createGain();
+    wet.gain.value = 0.20;
+    vBus.connect(conv); conv.connect(wet); wet.connect(master);
+    vBus.connect(master);
+
+    buildScore();
+    window.__xmasAudio = { ctx: AC, analyser: analyser, master: master, state: function () { return { on: audioOn, ctx: AC.state }; } };
+  }
+
+  function bellAt(when, freq, dur, gain) {
+    var env = AC.createGain();
+    env.gain.setValueAtTime(0.0001, when);
+    env.gain.exponentialRampToValueAtTime(gain, when + 0.010);
+    env.gain.exponentialRampToValueAtTime(0.0008, when + dur);
+    var o1 = AC.createOscillator(); o1.type = "sine"; o1.frequency.value = freq;
+    var o2 = AC.createOscillator(); o2.type = "sine"; o2.frequency.value = freq * 2.02;
+    var g2 = AC.createGain(); g2.gain.value = 0.22;
+    var o3 = AC.createOscillator(); o3.type = "triangle"; o3.frequency.value = freq * 5.4;
+    var g3 = AC.createGain(); g3.gain.value = 0.06;
+    o1.connect(env); o2.connect(g2); g2.connect(env); o3.connect(g3); g3.connect(env);
+    env.connect(vBus);
+    var osc = [o1, o2, o3];
+    for (var i = 0; i < osc.length; i++) { osc[i].start(when); osc[i].stop(when + dur + 0.12); }
+  }
+
+  function padAt(when, freq, dur, gain) {
+    var env = AC.createGain();
+    env.gain.setValueAtTime(0.0001, when);
+    env.gain.linearRampToValueAtTime(gain, when + Math.min(dur * 0.3, 0.35));
+    env.gain.linearRampToValueAtTime(0.0001, when + dur);
+    var o1 = AC.createOscillator(); o1.type = "sine"; o1.frequency.value = freq;
+    var o2 = AC.createOscillator(); o2.type = "sine"; o2.frequency.value = freq * 1.004;
+    o1.connect(env); o2.connect(env);
+    env.connect(vBus);
+    o1.start(when); o1.stop(when + dur + 0.08);
+    o2.start(when); o2.stop(when + dur + 0.08);
+  }
+
+  function sleighAt(when, gain) {
+    if (!noiseBuf) {
+      var len = Math.floor(AC.sampleRate * 1.0);
+      noiseBuf = AC.createBuffer(1, len, AC.sampleRate);
+      var d = noiseBuf.getChannelData(0);
+      for (var i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    }
+    var src = AC.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+    var hp = AC.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 3100;
+    var pk = AC.createBiquadFilter(); pk.type = "peaking"; pk.frequency.value = 7000; pk.gain.value = 6;
+    var env = AC.createGain();
+    env.gain.setValueAtTime(0.0001, when);
+    env.gain.exponentialRampToValueAtTime(gain, when + 0.006);
+    env.gain.exponentialRampToValueAtTime(0.0006, when + 0.17);
+    src.connect(hp); hp.connect(pk); pk.connect(env); env.connect(vBus);
+    src.start(when); src.stop(when + 0.22);
+  }
+
+  function schedule() {
+    if (!AC || !audioOn) return;
+    var horizon = AC.currentTime + 0.30;
+    for (var guard = 0; guard < 500; guard++) {
+      var ev = PLAY[evIdx];
+      var when = loopStart + ev.b * BEAT;
+      if (when > horizon) break;
+      if (when >= AC.currentTime - 0.03) {
+        if (ev.kind === "bell") { bellAt(when, ev.f, ev.d, ev.g); beatPulse = 0.9; }
+        else if (ev.kind === "sleigh") sleighAt(when, ev.g);
+        else padAt(when, ev.f, ev.d, ev.g);
+      }
+      evIdx++;
+      if (evIdx >= PLAY.length) { evIdx = 0; loopStart += LOOP_BEATS * BEAT; }
+    }
+  }
+
+  var MBTN = document.getElementById("mute");
+  var unlockArmed = false;
+
+  function begin() {
+    if (audioOn) return;
+    audioOn = true;
+    evIdx = 0;
+    loopStart = AC.currentTime + 0.15;
+    master.gain.cancelScheduledValues(AC.currentTime);
+    master.gain.setValueAtTime(Math.max(0.0001, master.gain.value), AC.currentTime);
+    master.gain.linearRampToValueAtTime(0.82, AC.currentTime + 1.0);
+    clearInterval(schedTimer);
+    schedTimer = setInterval(schedule, 55);
+    schedule();
+    MBTN.classList.add("on");
+    document.getElementById("hint").classList.add("off");
+  }
+
+  // 浏览器若拦截自动播放，则在第一次真实交互时无缝接管
+  function armUnlock() {
+    if (unlockArmed) return;
+    unlockArmed = true;
+    var events = ["pointerdown", "pointerup", "keydown", "touchstart", "wheel", "click", "scroll"];
+    var handler = function () {
+      if (audioOn) return;
+      if (AC && AC.state === "suspended") AC.resume();
+      startMusic();
+    };
+    for (var i = 0; i < events.length; i++) {
+      window.addEventListener(events[i], handler, { passive: true });
+    }
+    window.addEventListener("visibilitychange", function () {
+      if (!document.hidden) startMusic();
+    });
+  }
+
+  function startMusic() {
+    if (audioOn) return;
+    ensureAudio();
+    var go = function () {
+      if (AC.state === "running") begin(); else armUnlock();
+    };
+    if (AC.state === "suspended" && AC.resume) {
+      try { AC.resume().then(go).catch(go); } catch (e) { go(); }
+    } else {
+      go();
+    }
+  }
+
+  function stopMusic() {
+    if (!AC || !audioOn) return;
+    audioOn = false;
+    clearInterval(schedTimer);
+    master.gain.cancelScheduledValues(AC.currentTime);
+    master.gain.setValueAtTime(master.gain.value, AC.currentTime);
+    master.gain.linearRampToValueAtTime(0.0001, AC.currentTime + 0.5);
+    MBTN.classList.remove("on");
+  }
+  MBTN.addEventListener("pointerdown", function (e) { e.stopPropagation(); });
+  MBTN.addEventListener("click", function (e) {
+    e.stopPropagation();
+    if (audioOn) stopMusic(); else startMusic();
+  });
+
   /* ---------- 交互 ---------- */
   var dragging = false, lastX = 0, spin = 0;
 
   cvs.addEventListener("pointerdown", function (e) {
+    if (!audioOn) startMusic();
     dragging = true;
     lastX = e.clientX;
     cvs.setPointerCapture(e.pointerId);
@@ -599,6 +838,9 @@
   buildTree();
   resize();
   requestAnimationFrame(frame);
+
+  // 进入页面即尝试自动播放（若被浏览器策略拦截，首次触摸/按键时无缝开始）
+  setTimeout(startMusic, 260);
 
   setTimeout(function () {
     document.getElementById("greet").classList.add("on");
